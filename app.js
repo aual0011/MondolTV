@@ -866,10 +866,41 @@ ctrlPip.addEventListener('click', async () => {
 // Fullscreen
 ctrlFullscreen.addEventListener('click', () => {
   const container = document.querySelector('.player-container');
-  if (!document.fullscreenElement) {
-    (container.requestFullscreen || container.webkitRequestFullscreen || container.msRequestFullscreen).call(container);
+  if (!container) return;
+
+  const isFullscreen = 
+    document.fullscreenElement || 
+    document.webkitFullscreenElement || 
+    document.mozFullScreenElement || 
+    document.msFullscreenElement;
+
+  if (!isFullscreen) {
+    // Enter Fullscreen
+    if (container.requestFullscreen) {
+      container.requestFullscreen();
+    } else if (container.webkitRequestFullscreen) {
+      container.webkitRequestFullscreen();
+    } else if (container.mozRequestFullScreen) {
+      container.mozRequestFullScreen();
+    } else if (container.msRequestFullscreen) {
+      container.msRequestFullscreen();
+    } else if (video.webkitEnterFullscreen) {
+      // Fallback for iOS (iPhone) which doesn't support requestFullscreen on standard divs
+      video.webkitEnterFullscreen();
+    } else if (video.requestFullscreen) {
+      video.requestFullscreen();
+    }
   } else {
-    (document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen).call(document);
+    // Exit Fullscreen
+    if (document.exitFullscreen) {
+      document.exitFullscreen();
+    } else if (document.webkitExitFullscreen) {
+      document.webkitExitFullscreen();
+    } else if (document.mozCancelFullScreen) {
+      document.mozCancelFullScreen();
+    } else if (document.msExitFullscreen) {
+      document.msExitFullscreen();
+    }
   }
 });
 
