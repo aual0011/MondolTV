@@ -696,7 +696,14 @@ function initPlayer(channelKey) {
   if (!channel) return;
 
   // Decode the Base64 URL at runtime
-  const streamUrl = atob(channel.url);
+  const rawUrl = atob(channel.url);
+  let streamUrl = rawUrl;
+
+  // Resolve Mixed Content issue: If served via HTTPS, proxy insecure HTTP streams
+  if (location.protocol === 'https:' && rawUrl.startsWith('http://')) {
+    const base64Url = btoa(rawUrl);
+    streamUrl = `/api/proxy?url=${base64Url}`;
+  }
 
   if (hls) {
     hls.destroy();
