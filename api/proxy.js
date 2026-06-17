@@ -74,6 +74,21 @@ module.exports = async (req, res) => {
       // For binary video segment chunks (.ts files)
       res.setHeader('Content-Type', contentType || 'video/MP2T');
       
+      if (response.body) {
+        const { Readable } = require('stream');
+        // If it is a web ReadableStream (standard fetch in Node 18+)
+        if (typeof response.body.getReader === 'function') {
+          Readable.fromWeb(response.body).pipe(res);
+          return;
+        }
+        // If it is already a Node.js Readable stream
+        if (typeof response.body.pipe === 'function') {
+          response.body.pipe(res);
+          return;
+        }
+      }
+
+      // Fallback for non-streamable bodies
       const arrayBuffer = await response.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
       return res.status(200).send(buffer);
