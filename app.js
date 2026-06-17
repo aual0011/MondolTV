@@ -18,6 +18,14 @@ const CHANNELS = {
     quality: '4K UHD',
     qualityClass: 'uhd',
     icon: '4K'
+  },
+  demo: {
+    name: 'Demo Test Stream',
+    // Base64 Obfuscated to deter view-source scraping
+    url: 'aHR0cHM6Ly90ZXN0LXN0cmVhbXMubXV4LmRldi94MzZ4aHp6L3gzNnhoenoubTN1OA==',
+    quality: 'SD Test',
+    qualityClass: 'hd',
+    icon: 'DEMO'
   }
 };
 
@@ -254,6 +262,9 @@ const BROADCASTER_INFO = {
 const video = document.getElementById('video-player');
 const videoOverlay = document.getElementById('video-overlay');
 const videoLoading = document.getElementById('video-loading');
+const videoError = document.getElementById('video-error');
+const videoErrorTitle = document.getElementById('video-error-title');
+const videoErrorMessage = document.getElementById('video-error-message');
 const playBtn = document.getElementById('play-btn');
 const ctrlPlay = document.getElementById('ctrl-play');
 const ctrlMute = document.getElementById('ctrl-mute');
@@ -276,6 +287,8 @@ let hls = null;
 let isPlaying = false;
 let isMuted = false;
 let selectedDate = null; // null means 'today'
+let retryCount = 0;
+const MAX_RETRIES = 3;
 
 // --- Search State & Handlers ---
 let searchQuery = '';
@@ -695,12 +708,19 @@ function initPlayer(channelKey) {
   const channel = CHANNELS[channelKey];
   if (!channel) return;
 
+  // Hide error overlay if shown
+  if (videoError) videoError.classList.remove('active');
+  retryCount = 0;
+
   // Decode the Base64 URL at runtime
   const rawUrl = atob(channel.url);
   let streamUrl = rawUrl;
 
   // Resolve Mixed Content issue: If served via HTTPS, proxy insecure HTTP streams
-  if (location.protocol === 'https:' && rawUrl.startsWith('http://')) {
+  const isHttps = location.protocol === 'https:';
+  const isLocalStatic = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+
+  if (isHttps && rawUrl.startsWith('http://')) {
     const base64Url = btoa(rawUrl);
     streamUrl = `/api/proxy?url=${base64Url}`;
   }
@@ -727,42 +747,101 @@ function initPlayer(channelKey) {
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
       videoLoading.classList.remove('active');
+      retryCount = 0;
       video.play().then(() => {
         isPlaying = true;
         updatePlayButton();
         videoOverlay.classList.add('hidden');
-      }).catch(() => {
+      }).catch((err) => {
+        console.warn("Autoplay blocked or playback error:", err);
         videoLoading.classList.remove('active');
+        videoOverlay.classList.remove('hidden');
       });
     });
 
     hls.on(Hls.Events.ERROR, (event, data) => {
+      console.warn("HLS Error:", data);
       if (data.fatal) {
         switch (data.type) {
           case Hls.ErrorTypes.NETWORK_ERROR:
-            hls.startLoad();
+            if (retryCount < MAX_RETRIES) {
+              retryCount++;
+              console.log(`Network error encountered. Retrying (${retryCount}/${MAX_RETRIES})...`);
+              hls.startLoad();
+            } else {
+              console.error("Max retries reached. Stream is offline or blocked.");
+              hls.destroy();
+              hls = null;
+              
+              let errorMsg = "The live stream could not be reached. The stream server may be offline, or your ISP/network may be blocking connection to this IP.";
+              if (isHttps && rawUrl.startsWith('http://')) {
+                errorMsg = "Mixed Content Blocked: You are browsing via HTTPS, but the stream is HTTP. ";
+                if (!isLocalStatic) {
+                  errorMsg += "The serverless proxy (/api/proxy) is not responding or returns a 404 (common if hosted on static hosts like GitHub Pages instead of Vercel). Try running on Vercel or locally over HTTP.";
+                } else {
+                  errorMsg += "A static file server cannot run the serverless proxy. Run the serverless function locally or browse via HTTP.";
+                }
+              }
+              showError("Stream Connection Failed", errorMsg);
+            }
             break;
           case Hls.ErrorTypes.MEDIA_ERROR:
+            console.log("Media error encountered. Trying to recover...");
             hls.recoverMediaError();
             break;
           default:
+            console.error("Fatal player error:", data.details);
             hls.destroy();
-            videoLoading.classList.remove('active');
+            hls = null;
+            showError("Playback Error", `A fatal player error occurred: ${data.details}. Please try retrying or switch to a different channel.`);
             break;
         }
       }
     });
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    // Native HLS support (Safari/iOS)
     video.src = streamUrl;
-    video.addEventListener('loadedmetadata', () => {
+    
+    const onLoadedMetadata = () => {
       videoLoading.classList.remove('active');
       video.play().then(() => {
         isPlaying = true;
         updatePlayButton();
         videoOverlay.classList.add('hidden');
+      }).catch((err) => {
+        console.warn("Native playback error:", err);
+        videoOverlay.classList.remove('hidden');
       });
-    });
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
+    };
+
+    const onNativeError = () => {
+      let errorMsg = "Failed to load the stream. Native player error occurred. The stream might be offline or blocked by your network.";
+      if (isHttps && rawUrl.startsWith('http://')) {
+        errorMsg = "Mixed Content Error: Browsing via HTTPS, but the stream is HTTP. The browser blocked loading the unsecure stream natively.";
+      }
+      showError("Connection Failed", errorMsg);
+      video.removeEventListener('error', onNativeError);
+    };
+
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('error', onNativeError);
+  } else {
+    videoLoading.classList.remove('active');
+    showError("Player Not Supported", "Your browser does not support HLS playback (Hls.js or native HLS is required). Please try using Chrome, Edge, or Safari.");
   }
+}
+
+function showError(title, message) {
+  if (videoErrorTitle) videoErrorTitle.textContent = title;
+  if (videoErrorMessage) videoErrorMessage.textContent = message;
+  if (videoLoading) videoLoading.classList.remove('active');
+  if (videoOverlay) videoOverlay.classList.add('hidden');
+  if (videoError) videoError.classList.add('active');
+}
+
+function retryStream() {
+  initPlayer(currentChannel);
 }
 
 // --- Channel Switching ---
@@ -941,6 +1020,9 @@ document.addEventListener('keydown', (e) => {
       break;
     case '2':
       switchChannel('4k');
+      break;
+    case '3':
+      switchChannel('demo');
       break;
     case 'arrowleft':
       e.preventDefault();
